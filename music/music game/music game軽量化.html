@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<title>music Game - 軽量化版</title>
+<style>
+  body{background:#111;color:#fff;font-family:sans-serif;text-align:center;padding:20px;}
+  #gameCanvas{background:#000;border:2px solid #fff;margin-top:20px;}
+  .key-labels{display:flex;width:400px;margin:10px auto;}
+  .key-labels div{flex:1;padding:6px 0;color:#ddd;font-weight:700;}
+  .active{background:#0af;color:#000;border-radius:6px;}
+</style>
+</head>
+<body>
+
+<h1>music Game - 軽量化版</h1>
+
+<input type="file" id="fileInput" accept="audio/*">
+<audio id="audio" controls></audio>
+
+<p>BPM（固定）: <span id="bpmText">60</span></p>
+<button id="startGame" disabled>ゲーム開始</button>
+
+<div id="score">Score: 0</div>
+<div id="combo">Combo: 0</div>
+<div id="judge" style="font-size:28px;height:36px;opacity:0;transition:opacity .12s linear;"></div>
+
+<canvas id="gameCanvas" width="400" height="500"></canvas>
+
+<div class="key-labels">
+  <div id="keyF">F</div>
+  <div id="keyG">G</div>
+  <div id="keyJ">J</div>
+  <div id="keyK">K</div>
+</div>
+
+<script>
+/* -------------------------
+   設定
+------------------------- */
+const BPM = 60;
+const NOTE_SPEED = 200; // px/sec
+const HIT_Y = 400;      // 判定ライン
+const LANES = 4;
+
+/* -------------------------
+   変数
+------------------------- */
+let notes = [];
+let score = 0;
+let combo = 0;
+let startTime = 0;
+let lastFrame = 0;
+let gameStarted = false;
+
+const audio = document.getElementById("audio");
+const fileInput = document.getElementById("fileInput");
+const startBtn = document.getElementById("startGame");
+const scoreElem = document.getElementById("score");
+const comboElem = document.getElementById("combo");
+const judgeElem = document.getElementById("judge");
+
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+/* -------------------------
+   譜面生成（軽量）
+------------------------- */
+function generateChart(duration){
+  notes = [];
+ 　const beat = (60000 / BPM) * 4;
+  const total = duration * 1000;
+
+  for(let t=1000; t<total-1000; t+=beat){
+    notes.push({
+      time: t,
+      lane: Math.floor(Math.random()*LANES),
+      y: -50,
+      active: false
+    });
+  }
+}
+
+/* -------------------------
+   ファイル読み込み
+------------------------- */
+fileInput.addEventListener("change", e=>{
+  const file = e.target.files[0];
+  if(!file) return;
+
+  audio.src = URL.createObjectURL(file);
+
+  const ctxA = new AudioContext();
+  file.arrayBuffer().then(buf=>{
+    ctxA.decodeAudioData(buf).then(decoded=>{
+      generateChart(decoded.duration);
+      startBtn.disabled = false;
+    });
+  });
+});
+
+/* -------------------------
+   ゲーム開始
+------------------------- */
+startBtn.addEventListener("click", ()=>{
+  if(gameStarted) return;
+  gameStarted = true;
+
+  score = 0;
+  combo = 0;
+  scoreElem.textContent = "Score: 0";
+  comboElem.textContent = "Combo: 0";
+
+  audio.currentTime = 0;
+  audio.play();
+
+  startTime = performance.now();
+  lastFrame = startTime;
+
+  requestAnimationFrame(loop);
+});
+
+/* -------------------------
+   メインループ（Canvas）
+------------------------- */
+function loop(now){
+  const dt = (now - lastFrame) / 1000;
+  lastFrame = now;
+
+  const elapsed = now - startTime;
+
+  // 描画クリア
+  ctx.clearRect(0,0,400,500);
+
+  // レーン描画
+  ctx.strokeStyle = "#444";
+  for(let i=1;i<LANES;i++){
+    ctx.beginPath();
+    ctx.moveTo(i*100,0);
+    ctx.lineTo(i*100,500);
+    ctx.stroke();
+  }
+
+  // 判定ライン
+  ctx.fillStyle = "red";
+  ctx.fillRect(0, HIT_Y, 400, 4);
+
+  // ノーツ更新 & 描画
+  ctx.fillStyle = "#0af";
+  for(const n of notes){
+    if(!n.active && elapsed >= n.time - 1500){
+      n.active = true;
+      n.y = -30;
+    }
+
+    if(!n.active) continue;
+
+    n.y += NOTE_SPEED * dt;
+
+    ctx.fillRect(n.lane*100 + 10, n.y, 80, 16);
+
+    // MISS
+    if(n.y > HIT_Y + 60){
+      n.active = false;
+      combo = 0;
+      comboElem.textContent = "Combo: 0";
+      showJudge("MISS","red");
+    }
+  }
+
+  requestAnimationFrame(loop);
+}
+
+/* -------------------------
+   判定
+------------------------- */
+const keyMap = {F:0,G:1,J:2,K:3};
+
+window.addEventListener("keydown", e=>{
+  if(!gameStarted) return;
+
+  const key = e.key.toUpperCase();
+  const lane = keyMap[key];
+  if(lane===undefined) return;
+
+  flashKey(key);
+
+  let best = null;
+  let bestDiff = 9999;
+
+  for(const n of notes){
+    if(!n.active || n.lane!==lane) continue;
+    const diff = Math.abs(n.y - HIT_Y);
+    if(diff < bestDiff){
+      bestDiff = diff;
+      best = n;
+    }
+  }
+
+  if(!best){
+    combo = 0;
+    comboElem.textContent = "Combo: 0";
+    showJudge("MISS","red");
+    return;
+  }
+
+  if(bestDiff < 10){score+=1000; combo++; showJudge("PERFECT","#ff0");}
+  else if(bestDiff < 25){score+=500; combo++; showJudge("GREAT","#0f0");}
+  else if(bestDiff < 40){score+=200; combo=0; showJudge("GOOD","#0af");}
+  else{combo=0; showJudge("MISS","red");}
+
+  scoreElem.textContent = "Score: "+score;
+  comboElem.textContent = "Combo: "+combo;
+
+  best.active = false;
+});
+
+/* -------------------------
+   UI
+------------------------- */
+function showJudge(t,c){
+  judgeElem.style.opacity = 0;
+  judgeElem.style.color = c;
+  judgeElem.textContent = t;
+  requestAnimationFrame(()=> judgeElem.style.opacity = 1);
+  setTimeout(()=> judgeElem.style.opacity = 0,150);
+}
+
+function flashKey(k){
+  const el = document.getElementById("key"+k);
+  el.classList.add("active");
+  setTimeout(()=> el.classList.remove("active"),120);
+}
+</script>
+
+</body>
+</html>
